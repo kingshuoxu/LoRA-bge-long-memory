@@ -30,6 +30,13 @@ internal class ChatSession(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    // Clearing downloaded models exits chat for setup; do not resurrect old unsent text after setup.
+    fun resetComposer() {
+        drafts.clear()
+        selectedId = null
+        initialized = false
+    }
+
     fun select(id: String) {
         selectedId = id
     }
