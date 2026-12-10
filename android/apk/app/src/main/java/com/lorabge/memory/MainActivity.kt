@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,7 +59,9 @@ class MainActivity : ComponentActivity() {
         val store = MemoryStore(File(filesDir, "memory"))
         store.ensure()
         val engine = Engine(this, store)
-        val client = LlmClient(this)
+        val chatSession = ViewModelProvider(this)[ChatSession::class.java]
+        chatSession.initialize(store)
+        val client = chatSession.client
         engine.disarmUnprovenMali()
         if (intent?.getStringExtra("mode") == "benchmark" || intent?.action == TrainService.ACTION_BENCHMARK) {
             startBenchmark(store, client)
@@ -71,7 +74,7 @@ class MainActivity : ComponentActivity() {
                 SetupScreen(onFinished = { ready = true })
                 return@setContent
             }
-            PhoneApp(store, engine, client, probeOnStart = !benchmark && !e2e, e2e = e2e, onCleared = { ready = false }, onTrain = {
+            PhoneApp(store, engine, chatSession, probeOnStart = !benchmark && !e2e, e2e = e2e, onCleared = { ready = false }, onTrain = {
                 if (Build.VERSION.SDK_INT >= 33 &&
                     ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED
@@ -143,7 +146,7 @@ class MainActivity : ComponentActivity() {
 private fun PhoneApp(
     store: MemoryStore,
     engine: Engine,
-    client: LlmClient,
+    chatSession: ChatSession,
     probeOnStart: Boolean,
     e2e: Boolean,
     onTrain: () -> Unit,
@@ -152,6 +155,7 @@ private fun PhoneApp(
     onCleared: () -> Unit,
     onImport: () -> Unit = {},
 ) {
+    val client = chatSession.client
     var lang by remember { mutableStateOf("zh") }
     var tab by remember { mutableStateOf(SkyTab.Chat) }
     var tick by remember { mutableIntStateOf(0) }
@@ -222,21 +226,20 @@ private fun PhoneApp(
     var manifestUrl by remember { mutableStateOf(FetchService.manifestUrl(context)) }
     var recallJson by remember { mutableStateOf("") }
     var recallBanner by remember { mutableStateOf("") }
-    var draft by remember { mutableStateOf("") }
-    var draftEpoch by remember { mutableIntStateOf(0) }
-    LaunchedEffect(e2e) {
+    val currentId = chatSession.selectedId
+    val draft = chatSession.draft(currentId)
+    val activeGeneration = chatSession.activeGeneration
+    val visibleGeneration = activeGeneration?.takeIf { it.conversationId == currentId }
+    val generating = visibleGeneration != null
+    val streaming = visibleGeneration?.streaming.orEmpty()
+    LaunchedEffect(e2e, currentId) {
         if (!e2e) return@LaunchedEffect
         while (true) {
             delay(200)
-            val epoch = draftEpoch
             val text = E2eDraft.poll(context.filesDir) ?: continue
-            if (epoch != draftEpoch) continue
-            if (draft != text) draft = text
+            chatSession.editDraft(currentId, text)
         }
     }
-    var generating by remember { mutableStateOf(false) }
-    var streaming by remember { mutableStateOf("") }
-    var currentId by remember { mutableStateOf(store.listConversations().firstOrNull()?.id) }
     val correctionMemory = remember(store) { CorrectionMemory(store.root) }
     var entity by remember { mutableStateOf("") }
     var statement by remember { mutableStateOf("") }
@@ -323,8 +326,9 @@ private fun PhoneApp(
             }
         }
     }
-    val conversations = remember(tick) { store.listConversations() }
-    val current = currentId?.let { store.loadConversation(it) }
+    val completedGenerations = chatSession.completedGenerations
+    val conversations = remember(tick, completedGenerations) { store.listConversations() }
+    val current = remember(currentId, tick, completedGenerations) { currentId?.let(store::loadConversation) }
     val experts = remember(tick, lang) { skyExperts(store, lang) }
     val correctionCards = remember(tick) { correctionMemory.read().associateBy { it.id } }
     val correctionLibrary = remember(correctionCards) { CorrectionLibrary(correctionCards.values) }
@@ -487,6 +491,8 @@ private fun PhoneApp(
         } ?: emptyList(),
         streaming = streaming,
         generating = generating,
+        conversationId = currentId,
+        sendAvailable = activeGeneration == null,
         draft = draft,
         conversations = conversations.map { SkyConversation(it.id, it.title) },
         currentTitle = current?.title.orEmpty(),
@@ -558,10 +564,12 @@ private fun PhoneApp(
             is SkyEvent.Lang -> lang = event.lang
             is SkyEvent.Tab -> tab = event.tab
             is SkyEvent.Draft -> {
-                draft = if (e2e) E2eDraft.poll(context.filesDir) ?: event.text else event.text
+                if (event.conversationId != chatSession.selectedId) return@SkyFrame
+                val text = if (e2e) E2eDraft.poll(context.filesDir) ?: event.text else event.text
+                chatSession.editDraft(event.conversationId, text)
             }
             SkyEvent.NewChat -> {
-                currentId = store.newConversation().id
+                chatSession.select(store.newConversation().id)
                 recallJson = ""
                 recallBanner = ""
                 drawerOpen = false
@@ -572,7 +580,7 @@ private fun PhoneApp(
             SkyEvent.OpenDrawer -> drawerOpen = true
             SkyEvent.CloseDrawer -> drawerOpen = false
             is SkyEvent.OpenConversation -> {
-                currentId = event.id
+                chatSession.select(event.id)
                 tab = SkyTab.Chat
                 drawerOpen = false
                 settingsOpen = false
@@ -588,36 +596,35 @@ private fun PhoneApp(
                 clearDownloadedModels(context)
                 onCleared()
             }
-            SkyEvent.Send -> {
-                val text = draft.trim()
-                if (text.isEmpty() || generating) return@SkyFrame
-                if (e2e) {
-                    draftEpoch++
-                    E2eDraft.clear(context.filesDir)
-                }
-                val conversation = current ?: store.newConversation().also { currentId = it.id }
+            is SkyEvent.Send -> {
+                if (event.conversationId != chatSession.selectedId || chatSession.activeGeneration != null) return@SkyFrame
+                val text = chatSession.draft(event.conversationId).trim()
+                if (text.isEmpty()) return@SkyFrame
+                if (e2e) E2eDraft.clear(context.filesDir)
+                val conversation = event.conversationId?.let(store::loadConversation) ?: store.newConversation()
                 val now = Instant.now().toString()
                 val title = if (conversation.messages.isEmpty()) text.take(18) else conversation.title
                 val withUser = conversation.messages + ChatMessage("user", text)
                 store.saveConversation(conversation.copy(title = title, updated = now, messages = withUser))
-                draft = ""
+                chatSession.editDraft(event.conversationId, "")
+                chatSession.select(conversation.id)
                 tick++
                 val langNow = lang
                 if (e2e && text == "__e2e_wait__") {
-                    generating = true
-                    streaming = ""
+                    val generation = chatSession.beginGeneration(conversation.id)
                     Thread {
-                        // 模拟器上 UiAutomator 一轮查询就要一两秒。圆点留够久，测试才看得到相位变化和「已等待」。
-                        Thread.sleep(12_000)
-                        streaming = "好"
-                        Thread.sleep(300)
-                        val saved = store.loadConversation(conversation.id)
-                        val base = saved ?: conversation.copy(title = title, updated = now, messages = withUser)
-                        val messages = base.messages + ChatMessage("assistant", "好")
-                        store.saveConversation(base.copy(updated = Instant.now().toString(), messages = messages))
-                        generating = false
-                        streaming = ""
-                        tick++
+                        try {
+                            // 模拟器上 UiAutomator 一轮查询就要一两秒。圆点留够久，测试才看得到相位变化和「已等待」。
+                            Thread.sleep(12_000)
+                            generation.update("好")
+                            Thread.sleep(300)
+                            val saved = store.loadConversation(conversation.id)
+                            val base = saved ?: conversation.copy(title = title, updated = now, messages = withUser)
+                            val messages = base.messages + ChatMessage("assistant", "好")
+                            store.saveConversation(base.copy(updated = Instant.now().toString(), messages = messages))
+                        } finally {
+                            chatSession.finishGeneration(generation)
+                        }
                     }.start()
                     return@SkyFrame
                 }
@@ -681,86 +688,86 @@ private fun PhoneApp(
                     tick++
                     return@SkyFrame
                 }
-                generating = true
-                streaming = ""
                 val selfKind = EntityGround.selfAsk(text)
                 val groundedRaw = EntityGround.reply(text, EntityGround.load(store), langNow)
                 val grounded = groundedRaw?.takeUnless { it.answer.startsWith("已导入《") }
                 val useSelf = selfKind != null && selfKind != "assistant"
+                val generation = chatSession.beginGeneration(conversation.id)
                 Thread {
-                    val hit = if (grounded?.expert?.startsWith("correction:") == true) {
-                        RouteHit(null, false, "confirmed_correction", 0.0)
-                    } else try {
-                        client.route(text)
-                    } catch (ex: Throwable) {
-                        RouteHit(null, false, ex.message ?: "route", 0.0)
-                    }
-                    val preferMemory = useSelf || grounded?.expert?.startsWith("correction:") == true
-                    val indexed = if (preferMemory) emptyList() else loadIndexedDocs(docsRoot(store))
-                    val queryVector = if (indexed.any { it.vectors != null } && engine.binariesReady() && engine.bgeModel() != null) {
-                        runCatching { engine.embedTexts(listOf(text)).firstOrNull() }.getOrNull()
-                    } else {
-                        null
-                    }
-                    val searched = if (indexed.isEmpty()) null else searchDocuments(text, indexed, queryVector)
-                    val doc = searched?.ground
-                    val miss = if (searched != null && admitNoPassage(searched, docMinScore(queryVector != null), queryVector != null)) {
-                        val named = missedDocumentTitle(text, indexed)
-                        if (named.isBlank()) {
-                            if (langNow == "en") "Nothing relevant turned up in the documents." else "文档里没有找到相关内容。"
-                        } else {
-                            documentMiss(named, langNow)
+                    try {
+                        val hit = if (grounded?.expert?.startsWith("correction:") == true) {
+                            RouteHit(null, false, "confirmed_correction", 0.0)
+                        } else try {
+                            client.route(text)
+                        } catch (ex: Throwable) {
+                            RouteHit(null, false, ex.message ?: "route", 0.0)
                         }
-                    } else {
-                        null
-                    }
-                    val memory = if (preferMemory) grounded else grounded?.takeIf { doc == null }
-                    writeLastRoute(context, text, hit, memory)
-                    val expert = when {
-                        preferMemory -> grounded?.expert
-                        doc != null -> doc.expert
-                        else -> grounded?.expert ?: if (hit.fired) hit.expert else null
-                    }
-                    val reason = when {
-                        preferMemory -> grounded?.reason ?: hit.reason
-                        doc != null -> "document"
-                        else -> grounded?.reason ?: hit.reason
-                    }
-                    val trace = NebulaGraph.recall(store, langNow, expert, expert != null, hit.sim, text)
-                    recallJson = trace
-                    recallBanner = org.json.JSONObject(trace).optString("banner")
-                    val reply = when {
-                        preferMemory && grounded != null -> grounded.answer
-                        doc != null -> doc.answer
-                        grounded != null -> grounded.answer
-                        miss != null -> miss
-                        else -> {
-                            try {
-                                client.answer(text, expert) { streaming = it }
-                            } catch (ex: ChatParked) {
-                                if (langNow == "en") "Training is using the memory. Ask again in a moment." else "正在巩固，请稍后再问。"
-                            } catch (ex: Throwable) {
-                                if (langNow == "en") "Couldn't generate" else "生成失败"
+                        val preferMemory = useSelf || grounded?.expert?.startsWith("correction:") == true
+                        val indexed = if (preferMemory) emptyList() else loadIndexedDocs(docsRoot(store))
+                        val queryVector = if (indexed.any { it.vectors != null } && engine.binariesReady() && engine.bgeModel() != null) {
+                            runCatching { engine.embedTexts(listOf(text)).firstOrNull() }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val searched = if (indexed.isEmpty()) null else searchDocuments(text, indexed, queryVector)
+                        val doc = searched?.ground
+                        val miss = if (searched != null && admitNoPassage(searched, docMinScore(queryVector != null), queryVector != null)) {
+                            val named = missedDocumentTitle(text, indexed)
+                            if (named.isBlank()) {
+                                if (langNow == "en") "Nothing relevant turned up in the documents." else "文档里没有找到相关内容。"
+                            } else {
+                                documentMiss(named, langNow)
+                            }
+                        } else {
+                            null
+                        }
+                        val memory = if (preferMemory) grounded else grounded?.takeIf { doc == null }
+                        writeLastRoute(context, text, hit, memory)
+                        val expert = when {
+                            preferMemory -> grounded?.expert
+                            doc != null -> doc.expert
+                            else -> grounded?.expert ?: if (hit.fired) hit.expert else null
+                        }
+                        val reason = when {
+                            preferMemory -> grounded?.reason ?: hit.reason
+                            doc != null -> "document"
+                            else -> grounded?.reason ?: hit.reason
+                        }
+                        val trace = NebulaGraph.recall(store, langNow, expert, expert != null, hit.sim, text)
+                        recallJson = trace
+                        recallBanner = org.json.JSONObject(trace).optString("banner")
+                        val reply = when {
+                            preferMemory && grounded != null -> grounded.answer
+                            doc != null -> doc.answer
+                            grounded != null -> grounded.answer
+                            miss != null -> miss
+                            else -> {
+                                try {
+                                    client.answer(text, expert, generation::update)
+                                } catch (ex: ChatParked) {
+                                    if (langNow == "en") "Training is using the memory. Ask again in a moment." else "正在巩固，请稍后再问。"
+                                } catch (ex: Throwable) {
+                                    if (langNow == "en") "Couldn't generate" else "生成失败"
+                                }
                             }
                         }
-                    }
-                    val sources = if (doc != null && !preferMemory) doc.chips else emptyList()
-                    val saved = store.loadConversation(conversation.id) ?: withUser.let {
-                        conversation.copy(title = title, updated = now, messages = withUser)
-                    }
-                    val messages = saved.messages + ChatMessage("assistant", reply, expert, reason, noticed = false, sources = sources)
-                    store.saveConversation(saved.copy(updated = Instant.now().toString(), messages = messages))
-                    generating = false
-                    streaming = ""
-                    val fallback = client.notice(langNow)
-                    if (fallback.isNotBlank()) {
-                        if (!cpuNoticeShown) {
-                            toast = fallback
-                            cpuNoticeShown = true
+                        val sources = if (doc != null && !preferMemory) doc.chips else emptyList()
+                        val saved = store.loadConversation(conversation.id) ?: withUser.let {
+                            conversation.copy(title = title, updated = now, messages = withUser)
                         }
-                        client.acknowledgeNotice()
+                        val messages = saved.messages + ChatMessage("assistant", reply, expert, reason, noticed = false, sources = sources)
+                        store.saveConversation(saved.copy(updated = Instant.now().toString(), messages = messages))
+                        val fallback = client.notice(langNow)
+                        if (fallback.isNotBlank()) {
+                            if (!cpuNoticeShown) {
+                                toast = fallback
+                                cpuNoticeShown = true
+                            }
+                            client.acknowledgeNotice()
+                        }
+                    } finally {
+                        chatSession.finishGeneration(generation)
                     }
-                    tick++
                 }.start()
             }
             is SkyEvent.ResolveCorrection -> {
