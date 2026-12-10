@@ -131,9 +131,10 @@ class ChatSessionTest {
     }
 
     private fun openChat(title: String) {
-        val labeled = device.findObject(By.desc("openConversations"))
-        if (labeled != null) labeled.click()
-        else {
+        val labeled = if (baseline) null else device.wait(Until.findObject(By.desc("对话")), 8_000)
+        if (!baseline) {
+            (labeled ?: error("missing labeled conversation menu")).click()
+        } else {
             // 0.1.34 has no accessibility label on the menu. Use its actual TopBar layout.
             val header = device.findObject(By.textStartsWith("Session ")) ?: find("newChat")
             device.click((27 * context.resources.displayMetrics.density).roundToInt(), header.visibleBounds.centerY())
