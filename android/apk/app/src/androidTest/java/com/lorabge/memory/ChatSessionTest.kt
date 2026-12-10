@@ -47,7 +47,7 @@ class ChatSessionTest {
             waitDraft(if (baseline) "unsent beta" else "unsent alpha")
             openChat("Session Beta")
             waitDraft("unsent beta")
-            assertEquals(emptyList<ChatMessage>(), store.loadConversation("chat-a")?.messages)
+            assertEquals(listOf("earlier reply"), store.loadConversation("chat-a")?.messages?.map { it.content })
             assertEquals(emptyList<ChatMessage>(), store.loadConversation("chat-b")?.messages)
         }
     }
@@ -83,7 +83,7 @@ class ChatSessionTest {
             check(device.wait(Until.hasObject(By.desc("send").enabled(baseline)), 3_000)) {
                 "Send did not expose the expected enabled state while Alpha was generating"
             }
-            check(store.loadConversation("chat-a")?.messages?.map { it.role } == listOf("user")) {
+            check(store.loadConversation("chat-a")?.messages?.map { it.role } == listOf("assistant", "user")) {
                 "fixture completed before Beta was inspected"
             }
             assertEquals("the active typing bubble must stay in Alpha", baseline, device.hasObject(typing))
@@ -95,10 +95,10 @@ class ChatSessionTest {
 
             val end = android.os.SystemClock.elapsedRealtime() + 20_000L
             while (android.os.SystemClock.elapsedRealtime() < end &&
-                store.loadConversation("chat-a")?.messages?.size != 2) {
+                store.loadConversation("chat-a")?.messages?.size != 3) {
                 android.os.SystemClock.sleep(100)
             }
-            assertEquals(listOf("__e2e_wait__", "好"), store.loadConversation("chat-a")?.messages?.map { it.content })
+            assertEquals(listOf("earlier reply", "__e2e_wait__", "好"), store.loadConversation("chat-a")?.messages?.map { it.content })
             assertTrue("Beta should become sendable again", device.wait(Until.hasObject(By.desc("send").enabled(true)), 8_000))
             assertFalse(device.hasObject(By.text("好")))
             waitDraft("leave beta unsent")
@@ -111,7 +111,7 @@ class ChatSessionTest {
     }
 
     private fun saveChat(id: String, title: String, updated: String) {
-        store.saveConversation(Conversation(id = id, title = title, created = updated, updated = updated, messages = emptyList()))
+        store.saveConversation(Conversation(id = id, title = title, created = updated, updated = updated, messages = if (id == "chat-a") listOf(ChatMessage("assistant", "earlier reply")) else emptyList()))
     }
 
     private fun fill(text: String) {
@@ -124,7 +124,7 @@ class ChatSessionTest {
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             val value = runCatching { device.findObject(By.desc("composer"))?.text }.getOrNull()
             if (value != null && value == text) return
-            if (text.isEmpty() && device.hasObject(By.desc("composer")) && value.isNullOrEmpty()) return
+            if (text.isEmpty() && device.hasObject(By.desc("composer")) && (value.isNullOrEmpty() || value == "发消息…")) return
             android.os.SystemClock.sleep(100)
         }
         assertEquals("composer mismatch", text, find("composer").text.orEmpty())
@@ -138,9 +138,10 @@ class ChatSessionTest {
             val header = device.findObject(By.textStartsWith("Session ")) ?: find("newChat")
             device.click((27 * context.resources.displayMetrics.density).roundToInt(), header.visibleBounds.centerY())
         }
-        waitTitle(title).click()
-        // A drawer row and the final header share the title. Only continue once it closed.
-        check(device.wait(Until.gone(By.text("历史对话")), 8_000)) { "chat drawer did not close" }
+        val row = By.text(title).clickable(true)
+        device.wait(Until.findObject(row), 8_000)?.click() ?: error("missing row for $title")
+        // A drawer row and the final header share the title. Wait for the row to leave.
+        check(device.wait(Until.gone(row), 8_000)) { "chat drawer did not close" }
         waitTitle(title)
     }
 
