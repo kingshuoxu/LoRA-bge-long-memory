@@ -71,10 +71,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             var ready by remember { mutableStateOf(benchmark || e2e || !FetchService.needsSetup(this)) }
             if (!ready) {
-                SetupScreen(onFinished = { ready = true })
+                SetupScreen(onFinished = {
+                    chatSession.initialize(store)
+                    ready = true
+                })
                 return@setContent
             }
-            PhoneApp(store, engine, chatSession, probeOnStart = !benchmark && !e2e, e2e = e2e, onCleared = { ready = false }, onTrain = {
+            PhoneApp(store, engine, chatSession, probeOnStart = !benchmark && !e2e, e2e = e2e, onCleared = {
+                chatSession.resetComposer()
+                ready = false
+            }, onTrain = {
                 if (Build.VERSION.SDK_INT >= 33 &&
                     ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED
@@ -196,7 +202,7 @@ private fun PhoneApp(
             }
         }.start()
     }
-    var probeGen by remember { mutableIntStateOf(if (probeOnStart) 1 else 0) }
+    var probeGen by remember { mutableIntStateOf(if (probeOnStart && chatSession.activeGeneration == null) 1 else 0) }
     LaunchedEffect(probeGen) {
         if (probeGen == 0) return@LaunchedEffect
         val running = AtomicBoolean(true)
