@@ -65,10 +65,12 @@ jobs:
           printf '%s\n' 'b33a837a0559fe7ab81d16a554d49469cd258116' > candidate-source.txt
           expected='Signer #1 certificate SHA-256 digest: fc8ee5f60a105205c52b0bb5638742c6921e6b01ed534b0918fbeb1a2f42f12e'
           actual=$("$sign" verify --print-certs app-debug-androidTest.apk | grep '^Signer #1 certificate SHA-256 digest:')
+          printf 'Expected signer: %s\nActual signer: %s\n' "$expected" "$actual"
           test "$actual" = "$expected"
           printf '%s\n' "$actual" > signer.txt
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app-debug-androidTest.apk > manifest-badging.txt
-          grep -F "targetPackage='com.lorabge.memory'" manifest-badging.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree app-debug-androidTest.apk AndroidManifest.xml > manifest-xmltree.txt
+          grep 'targetPackage' manifest-xmltree.txt | grep -F '"com.lorabge.memory"'
+          grep -F '"androidx.test.runner.AndroidJUnitRunner"' manifest-xmltree.txt
           sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
