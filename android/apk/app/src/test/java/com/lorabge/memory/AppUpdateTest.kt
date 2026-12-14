@@ -115,10 +115,13 @@ class AppUpdateTest {
         assertEquals(1034, versionCodeOf("0.1.34"))
         assertTrue(versionCodeOf("0.1.34") > versionCodeOf("0.1.33"))
         assertEquals("0.1.34", versionNameOfTag("android-v0.1.34"))
+        assertEquals(1035, versionCodeOf("0.1.35"))
+        assertTrue(versionCodeOf("0.1.35") > versionCodeOf("0.1.34"))
+        assertEquals("0.1.35", versionNameOfTag("android-v0.1.35"))
         assertNull(versionNameOfTag("v0.1.3"))
         assertNull(versionNameOfTag("android-v0.1"))
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("?: \"0.1.34\""))
+        assertTrue(gradle.contains("?: \"0.1.35\""))
         assertTrue(gradle.contains("releaseVersionCode(appVersion)"))
     }
 
