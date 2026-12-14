@@ -48,6 +48,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: true
+      - name: Isolate the three chat tests in the test companion only
+        run: |
+          set -euo pipefail
+          src=android/apk/app/src/androidTest
+          base="$src/java/com/lorabge/memory"
+          test -f "$base/CorrectionChatTest.kt"
+          rm "$base/CorrectionChatTest.kt"
+          test "$(grep -rlE '^[[:space:]]*@Test([[:space:](]|$)' "$src")" = "$base/ChatSessionTest.kt"
+          test "$(grep -cE '^[[:space:]]*@Test([[:space:](]|$)' "$base/ChatSessionTest.kt")" = 3
+          git diff --name-only --exit-code -- android/apk/app/src/main
       - name: Build with the existing isolated test key
         working-directory: android/apk
         run: bash ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
@@ -67,7 +77,7 @@ jobs:
           sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: firebase-arm64-candidate-apk-pair
+          name: firebase-arm64-chat-only-apk-pair
           path: firebase-pair/
           if-no-files-found: error
           retention-days: 7
