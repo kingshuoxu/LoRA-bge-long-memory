@@ -43,43 +43,36 @@ jobs:
           test -n "$CMDLINE"
           mkdir -p "$SDK/licenses"
           printf '%s\n' 24333f8a63b6825ea9c5514f83c2829b004d1fee d56f5187479451eabf01fb78af6dfcb131a6481e > "$SDK/licenses/android-sdk-license"
-          "$CMDLINE" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
-
-      - name: Build on-device LoRA trainer
-        run: sh android/trainer/build_android.sh
-
-      - name: Build cased bge libllama
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq glslc libvulkan-dev
-          sh android/qvac/build_android.sh
-          test -f android/apk/app/src/main/jniLibs/arm64-v8a/libggml-vulkan.so
-          test -f android/apk/app/src/main/jniLibs/arm64-v8a/libggml-cpu.so
-          echo "Vulkan and dotprod/i8mm CPU libllama are in the APK"
+          "$CMDLINE" --install "platforms;android-35" "build-tools;35.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: true
-      - name: Build with the existing isolated test key
+          cache-read-only: false
+      - name: Build scoped test companion only
         working-directory: android/apk
-        run: bash ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
-      - name: Record pair identity and verify signatures
         run: |
           set -euo pipefail
-          apk=android/apk/app/build/outputs/apk
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }|g' settings.gradle.kts
+          test "$(grep -c 'maven-central.storage-download.googleapis.com' settings.gradle.kts)" = 2
+          bash ./gradlew assembleDebugAndroidTest -Plorabge.skipNative=true --no-daemon --stacktrace
+      - name: Record companion identity and verify expected signer
+        run: |
+          set -euo pipefail
           sign="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           mkdir firebase-pair
-          cp "$apk/debug/app-debug.apk" "$apk/androidTest/debug/app-debug-androidTest.apk" firebase-pair/
+          cp android/apk/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk firebase-pair/
           cd firebase-pair
           printf '%s\n' 'b33a837a0559fe7ab81d16a554d49469cd258116' > candidate-source.txt
-          a=$("$sign" verify --print-certs app-debug.apk | grep '^Signer #1 certificate SHA-256 digest:')
-          b=$("$sign" verify --print-certs app-debug-androidTest.apk | grep '^Signer #1 certificate SHA-256 digest:')
-          test -n "$a" && test "$a" = "$b"
-          printf '%s\n' "$a" > signer.txt
+          expected='Signer #1 certificate SHA-256 digest: fc8ee5f60a105205c52b0bb5638742c6921e6b01ed534b0918fbeb1a2f42f12e'
+          actual=$("$sign" verify --print-certs app-debug-androidTest.apk | grep '^Signer #1 certificate SHA-256 digest:')
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" > signer.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app-debug-androidTest.apk > manifest-badging.txt
+          grep -F "targetPackage='com.lorabge.memory'" manifest-badging.txt
           sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: firebase-arm64-chat-only-apk-pair
+          name: firebase-arm64-chat-only-companion
           path: firebase-pair/
           if-no-files-found: error
           retention-days: 7
