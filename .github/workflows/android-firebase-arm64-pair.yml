@@ -16,6 +16,18 @@ jobs:
           persist-credentials: false
       - name: Verify exact candidate source
         run: test "$(git rev-parse HEAD)" = "b33a837a0559fe7ab81d16a554d49469cd258116"
+      - name: Isolate the three chat tests in the test companion only
+        run: |
+          set -euo pipefail
+          dir=android/apk/app/src/androidTest
+          testfile="$dir/java/com/lorabge/memory/ChatSessionTest.kt"
+          test -f "$testfile"
+          find "$dir" -type f \( -name '*.kt' -o -name '*.java' \) ! -path "$testfile" -print -delete
+          test "$(find "$dir" -type f \( -name '*.kt' -o -name '*.java' \))" = "$testfile"
+          count=$(grep -c '^[[:space:]]*@Test' "$testfile")
+          echo "ChatSessionTest method count: $count"
+          test "$count" = 3
+          git diff --exit-code -- android/apk/app/src/main
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -48,16 +60,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: true
-      - name: Isolate the three chat tests in the test companion only
-        run: |
-          set -euo pipefail
-          src=android/apk/app/src/androidTest
-          base="$src/java/com/lorabge/memory"
-          test -f "$base/CorrectionChatTest.kt"
-          rm "$base/CorrectionChatTest.kt"
-          test "$(grep -rlE '^[[:space:]]*@Test([[:space:](]|$)' "$src")" = "$base/ChatSessionTest.kt"
-          test "$(grep -cE '^[[:space:]]*@Test([[:space:](]|$)' "$base/ChatSessionTest.kt")" = 3
-          git diff --name-only --exit-code -- android/apk/app/src/main
       - name: Build with the existing isolated test key
         working-directory: android/apk
         run: bash ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
