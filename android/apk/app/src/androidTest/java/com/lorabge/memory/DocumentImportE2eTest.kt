@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Rect
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
@@ -94,12 +95,10 @@ class DocumentImportE2eTest {
         ask("雾港的市长是谁？", "没有找到", null, "doc-06-mayor.png")
         waitText("雾港灯塔志", 8_000)
         clickTab("tab-library")
-        val book = waitText("雾港灯塔志", 15_000)
-        book.click()
+        clickFresh(By.textContains("雾港灯塔志"), "雾港灯塔志", 15_000)
         waitText("选择要巩固的重点", 15_000)
         shot("doc-07-review.png")
-        val add = waitText("加入待巩固", 8_000)
-        add.click()
+        clickFresh(By.textContains("加入待巩固"), "加入待巩固", 8_000)
         clickTab("tab-consolidate")
         val queued = waitUntil(6_000) {
             device.hasObject(By.desc("toast")) &&
@@ -182,7 +181,13 @@ class DocumentImportE2eTest {
         waitText(expect, 20_000)
         if (page != null) waitText(page, 8_000)
         shot(shotName)
-        val pageText = device.findObjects(By.pkg(context.packageName)).joinToString("\n") { it.text ?: "" }
+        var pageText = ""
+        if (!waitUntil(8_000) {
+                pageText = device.findObjects(By.pkg(context.packageName)).joinToString("\n") { it.text ?: "" }
+                pageText.contains(expect) && (page == null || pageText.contains(page))
+            }) {
+            error("answer changed while capturing [$expect] on [$page]\n" + dump())
+        }
         report.append("Q: ").append(question).append('\n')
         report.append("expect: ").append(expect)
         if (page != null) report.append(" / ").append(page)
@@ -259,30 +264,23 @@ class DocumentImportE2eTest {
     }
 
     private fun clickTab(desc: String) {
-        waitDesc(desc, 8_000).click()
+        clickDesc(desc)
     }
 
     private fun waitDesc(desc: String, timeoutMs: Long): UiObject2 {
         return device.wait(Until.findObject(By.desc(desc)), timeoutMs) ?: error("missing $desc\n" + dump())
     }
 
-    private fun clickDesc(desc: String) {
-        val deadline = System.currentTimeMillis() + 8_000
-        while (System.currentTimeMillis() < deadline) {
+    private fun clickDesc(desc: String) = clickFresh(By.desc(desc), desc, 8_000)
+
+    private fun clickFresh(selector: BySelector, label: String, timeoutMs: Long) {
+        val clicked = waitUntil(timeoutMs) {
             dismissEmulatorOverlays(device)
-            val node = device.findObject(By.desc(desc))
-            if (node == null) {
-                Thread.sleep(200)
-                continue
-            }
-            try {
-                node.click()
-                return
-            } catch (_: StaleObjectException) {
-                Thread.sleep(200)
-            }
+            val node = device.findObject(selector) ?: return@waitUntil false
+            node.click()
+            true
         }
-        error("missing $desc\n" + dump())
+        if (!clicked) error("could not click $label\n" + dump())
     }
 
     private fun waitText(text: String, timeoutMs: Long): UiObject2 {
@@ -294,7 +292,11 @@ class DocumentImportE2eTest {
     private fun waitUntil(timeoutMs: Long, probe: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (probe()) return true
+            try {
+                if (probe()) return true
+            } catch (_: StaleObjectException) {
+                // The next poll queries the current view tree; never reuse the stale node.
+            }
             Thread.sleep(250)
         }
         return false
@@ -308,9 +310,13 @@ class DocumentImportE2eTest {
         val nodes = device.findObjects(By.clazz("android.widget.TextView"))
         val shown = if (nodes.isEmpty()) device.findObjects(By.pkg(context.packageName)) else nodes
         return shown.take(30).joinToString("\n") { node ->
-            val desc = node.contentDescription?.take(40).orEmpty()
-            val text = node.text?.take(60).orEmpty()
-            "$desc | $text"
+            try {
+                val desc = node.contentDescription?.take(40).orEmpty()
+                val text = node.text?.take(60).orEmpty()
+                "$desc | $text"
+            } catch (_: StaleObjectException) {
+                "<view changed>"
+            }
         }
     }
 }
