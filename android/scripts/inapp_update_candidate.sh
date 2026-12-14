@@ -1,5 +1,5 @@
 #!/bin/sh
-# Deterministic candidate gate: current-source baseline with a lower version,
+# Deterministic candidate gate: exact public Android 0.1.34 baseline,
 # production lookup/download/PackageInstaller, exact build artifact as target.
 # No production test hooks, release uploads or adb install -r of the candidate.
 set -eu
@@ -17,12 +17,19 @@ SIGNER="$SDK/build-tools/35.0.0/apksigner"
 test -x "$AAPT" && test -x "$SIGNER"
 AVDMANAGER=$(find "$SDK/cmdline-tools" -path '*/bin/avdmanager' | head -1)
 test -r /dev/kvm && test -w /dev/kvm
-# Validate the candidate bytes before deriving a strictly lower synthetic version.
+# Validate candidate bytes and the exact published upgrade source.
 BASE=$(python3 "$ROOT/android/scripts/verify_candidate_update.py" prepare "$RELEASE")
+test "$BASE" = 0.1.34
+curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+  "https://github.com/kingshuoxu/LoRA-bge-long-memory/releases/download/android-v0.1.34/app-debug.apk" \
+  --output "$STAGE/baseline.apk"
+printf '%s  %s\n' eadf70b8b0f5cea78d3008fea899c9d0acc939c44f140fde0ffb4f4bb12b024b "$STAGE/baseline.apk" | sha256sum -c
+"$AAPT" dump badging "$STAGE/baseline.apk" > "$STAGE/baseline-badging.txt"
+grep -q "versionCode='1034'" "$STAGE/baseline-badging.txt"
+grep -q "versionName='0.1.34'" "$STAGE/baseline-badging.txt"
 cd "$ROOT/android/apk"
 chmod +x ./gradlew
-./gradlew assembleDebug assembleDebugAndroidTest -Plorabge.skipNative=true "-Plorabge.versionName=$BASE" --no-daemon
-cp app/build/outputs/apk/debug/app-debug.apk "$STAGE/baseline.apk"
+./gradlew assembleDebugAndroidTest -Plorabge.skipNative=true "-Plorabge.versionName=$BASE" --no-daemon
 cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$STAGE/test.apk"
 python3 "$ROOT/android/scripts/verify_apk_signers.py" "$SIGNER" "$STAGE/baseline.apk" "$RELEASE/app-debug.apk" "$STAGE"
 "$AAPT" dump badging "$RELEASE/app-debug.apk" > "$STAGE/candidate-badging.txt"
@@ -69,7 +76,7 @@ INSTRUMENT_PID=$!
 # Installing the candidate kills instrumentation. Never use that exit status as PASS.
 python3 "$ROOT/android/scripts/verify_candidate_update.py" verify "$RELEASE" "$STAGE"
 
-# The exact installed candidate (not the synthetic baseline) now exercises
+# The exact installed candidate (not the published baseline) now exercises
 # correction before and after a fresh process. The preservation gate above
 # must run first: the UI fixture intentionally replaces disposable test memory.
 timeout 30 "$ADB" -s "$ANDROID_SERIAL" shell am force-stop com.lorabge.memory

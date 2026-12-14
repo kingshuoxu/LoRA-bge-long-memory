@@ -88,7 +88,7 @@ jobs:
       - name: Write the update manifest
         run: |
           set -eu
-          TAG=android-v0.1.34
+          TAG=android-v0.1.35
           STAGE=android/out/release
           mkdir -p "$STAGE"
           APK=android/apk/app/build/outputs/apk/debug/app-debug.apk
@@ -260,25 +260,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          TAG=android-v0.1.34
+          TAG=android-v0.1.35
           STAGE=android/out/release
+          grep -Fq "$TAG" android/PUBLISH_OK
           python3 - << 'PY'
           import hashlib, json, pathlib
           stage = pathlib.Path("android/out/release")
           meta = json.loads((stage / "update.json").read_text())
           apk = (stage / "app-debug.apk").read_bytes()
           digest = hashlib.sha256(apk).hexdigest()
-          assert meta["versionName"] == "0.1.34"
-          assert meta["versionCode"] == 1034
+          assert meta["versionName"] == "0.1.35"
+          assert meta["versionCode"] == 1035
           assert meta["sha256"] == digest
           assert meta["size"] == len(apk)
           sums = (stage / "SHA256SUMS").read_text().split()
           assert sums[0] == digest and sums[1] == "app-debug.apk"
           PY
           NOTES=$(cat << EOF
-          - 修复聊天中明确纠正事实时显示「记住了」但仍回答旧值的问题。确认后立即使用新值，不需要重新训练；重启后仍生效。
-          - 记忆库单独显示已确认的更正，不再把被更正的训练事实显示为当前值。删除训练专家不会连带删除单独确认的更正。
-          - 从 0.1.33 可使用设置中的「检查更新」覆盖安装。签名和模型清单保持不变。
+          - 切换对话时，未发送草稿与生成状态各自留在所属对话；生成期间不会在其他对话误触发送。
+          - Android 界面重建后，恢复当前对话和各自的草稿。
+          - 三项会话回归已在 Galaxy S25 Ultra（Android 15）通过；已发布的 0.1.34 可沿用同一安装签名覆盖升级。
 
           这是 Android 预发布，不影响桌面版本。
           EOF
@@ -288,6 +289,6 @@ jobs:
             echo "Release $TAG already exists; bump the version for a new release." >&2
             exit 1
           fi
-          gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" --title "Android 0.1.34" --notes "$NOTES" \
+          gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" --title "Android 0.1.35" --notes "$NOTES" \
             "$STAGE/app-debug.apk" "$STAGE/manifest.json" "$STAGE/update.json" "$STAGE/SHA256SUMS"
           gh release edit "$TAG" --draft=false --prerelease

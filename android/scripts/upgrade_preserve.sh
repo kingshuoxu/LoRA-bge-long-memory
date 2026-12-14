@@ -201,12 +201,30 @@ if [ -n "${CORRECTION_VERSION:-}" ]; then
     test "$rc" -eq 0
     grep -Fq 'OK (1 test)' "$STAGE/correction-$1.log"
   }
+  run_chat_sessions() {
+    rc=0
+    timeout 290 "$ADB" -s "$target" shell am instrument -w -r \
+      -e class com.lorabge.memory.ChatSessionTest -e chatSessionMode "$1" \
+      com.lorabge.memory.test/androidx.test.runner.AndroidJUnitRunner >"$STAGE/chat-session-$1.log" 2>&1 || rc=$?
+    cat "$STAGE/chat-session-$1.log"
+    test "$rc" -eq 0
+    grep -Fq 'OK (3 tests)' "$STAGE/chat-session-$1.log"
+    if [ "$1" = candidate ]; then
+      for shot in beta-during-alpha alpha-completed; do
+        "$ADB" -s "$target" exec-out run-as com.lorabge.memory cat "files/chat-session-evidence/$shot.png" >"$STAGE/$shot.png"
+        test -s "$STAGE/$shot.png"
+      done
+    fi
+  }
   case "$CORRECTION_VERSION" in
+    chat-baseline) run_chat_sessions baseline ;;
     released-source) run_correction legacy ;;
     candidate)
       run_correction candidate
       timeout 10 "$ADB" -s "$target" shell am force-stop com.lorabge.memory
       run_correction restart
+      timeout 10 "$ADB" -s "$target" shell am force-stop com.lorabge.memory
+      run_chat_sessions candidate
       ;;
     *) echo "Unknown correction test version: $CORRECTION_VERSION" >&2; exit 1 ;;
   esac
