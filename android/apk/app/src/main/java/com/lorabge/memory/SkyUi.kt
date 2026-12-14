@@ -201,6 +201,8 @@ data class SkyState(
     val toast: String = "",
     val streaming: String = "",
     val generating: Boolean = false,
+    val conversationId: String? = null,
+    val sendAvailable: Boolean = true,
     val statusTop: Dp = 0.dp,
     val imeBottom: Dp = 0.dp,
     val navBottom: Dp = 0.dp,
@@ -245,8 +247,8 @@ data class SkyState(
 sealed class SkyEvent {
     data class Lang(val lang: String) : SkyEvent()
     data class Tab(val tab: SkyTab) : SkyEvent()
-    data class Draft(val text: String) : SkyEvent()
-    data object Send : SkyEvent()
+    data class Draft(val text: String, val conversationId: String?) : SkyEvent()
+    data class Send(val conversationId: String?) : SkyEvent()
     data class ResolveCorrection(val id: String, val confirm: Boolean) : SkyEvent()
     data class Field(val key: String, val text: String) : SkyEvent()
     data class Force(val on: Boolean) : SkyEvent()
@@ -638,7 +640,7 @@ fun SkyFrame(state: SkyState, onEvent: (SkyEvent) -> Unit) {
 @Composable
 private fun SkyPage(state: SkyState, tab: SkyTab, ime: Dp, onEvent: (SkyEvent) -> Unit) {
     when (tab) {
-        SkyTab.Chat -> ChatPane(state, ime, onEvent)
+        SkyTab.Chat -> key(state.conversationId) { ChatPane(state, ime, onEvent) }
         SkyTab.Consolidate -> ConsolidatePane(state, onEvent)
         SkyTab.Nebula -> NebulaFallback(state)
         SkyTab.Library -> LibraryPane(state, onEvent)
@@ -654,7 +656,9 @@ private fun TopBar(state: SkyState, onEvent: (SkyEvent) -> Unit, modifier: Modif
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (state.tab == SkyTab.Chat) {
-            SkyIcon("menu", Ink, Modifier.size(22.dp).clickable { onEvent(SkyEvent.OpenDrawer) })
+            SkyIcon("menu", Ink, Modifier.size(22.dp)
+                .semantics { contentDescription = skyText(state.lang, "conversations") }
+                .clickable { onEvent(SkyEvent.OpenDrawer) })
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
@@ -1258,6 +1262,8 @@ internal fun MilkyWay(paused: Boolean, rich: Boolean = false) {
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun ChatPane(state: SkyState, ime: Dp, onEvent: (SkyEvent) -> Unit) {
+    val readyToSend = state.sendAvailable && state.draft.isNotBlank()
+    val send = { onEvent(SkyEvent.Send(state.conversationId)) }
     val shown = state.messages + if (state.generating) {
         listOf(SkyMessage("assistant", state.streaming))
     } else {
@@ -1341,7 +1347,7 @@ private fun ChatPane(state: SkyState, ime: Dp, onEvent: (SkyEvent) -> Unit) {
                             modifier = Modifier
                                 .padding(top = 8.dp)
                                 .background(Surface, Pill)
-                                .clickable { onEvent(SkyEvent.Draft(label)) }
+                                .clickable { onEvent(SkyEvent.Draft(label, state.conversationId)) }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
@@ -1386,14 +1392,14 @@ private fun ChatPane(state: SkyState, ime: Dp, onEvent: (SkyEvent) -> Unit) {
                 contentDescription = "composer"
                 editableText = AnnotatedString(state.draft)
                 setText { updated ->
-                    onEvent(SkyEvent.Draft(updated.text))
+                    onEvent(SkyEvent.Draft(updated.text, state.conversationId))
                     true
                 }
             },
         ) {
             OutlinedTextField(
                 value = state.draft,
-                onValueChange = { onEvent(SkyEvent.Draft(it)) },
+                onValueChange = { onEvent(SkyEvent.Draft(it, state.conversationId)) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(bottom = 8.dp),
                 placeholder = { Text(skyText(state.lang, "placeholder"), color = Muted) },
                 textStyle = MaterialTheme.typography.bodyLarge,
@@ -1410,10 +1416,9 @@ private fun ChatPane(state: SkyState, ime: Dp, onEvent: (SkyEvent) -> Unit) {
                     focusedPlaceholderColor = Muted,
                     unfocusedPlaceholderColor = Muted,
                 ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onEvent(SkyEvent.Send) }),
+                keyboardOptions = KeyboardOptions(imeAction = if (state.sendAvailable) ImeAction.Send else ImeAction.None),
+                keyboardActions = KeyboardActions(onSend = { if (readyToSend) send() }),
                 trailingIcon = {
-                    val ready = state.draft.isNotBlank()
                     androidx.compose.runtime.CompositionLocalProvider(
                         androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp,
                     ) {
@@ -1422,15 +1427,15 @@ private fun ChatPane(state: SkyState, ime: Dp, onEvent: (SkyEvent) -> Unit) {
                                 .padding(end = 6.dp)
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(if (ready) Accent else SurfaceHi)
+                                .background(if (readyToSend) Accent else SurfaceHi)
                                 .semantics { contentDescription = "send" }
-                                .clickable {
+                                .clickable(enabled = readyToSend) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onEvent(SkyEvent.Send)
+                                    send()
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            SkyIcon("send", if (ready) CanvasBg else Muted, Modifier.size(16.dp))
+                            SkyIcon("send", if (readyToSend) CanvasBg else Muted, Modifier.size(16.dp))
                         }
                     }
                 },

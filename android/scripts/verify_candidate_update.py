@@ -139,7 +139,7 @@ def verify(meta, stage):
             raise RuntimeError(f"Candidate startup did not preserve {path}")
     report = {"result": "PASS", "versionName": name, "versionCode": code, "sha256": digest,
               "size": size, "preserved": list(SENTINELS),
-              "scope": "current-source synthetic baseline; fixture transport; production lookup/download/installer; exact candidate APK"}
+              "scope": "published Android 0.1.34 baseline; synthetic user data and fixture transport; production lookup/download/installer; exact candidate APK"}
     (stage / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 
